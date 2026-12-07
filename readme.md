@@ -35,6 +35,52 @@ Second project name is `atto`, cause 10<sup>−6</sup> * 10<sup>-12</sup> = 10<s
 4. Cleanup: `cd .. && rm -rf dist`
 5. Print help: `upico help`
 
+### uConsole CM5 installation
+
+The CM5 build controls the uPico through the Linux GPIO character device on the RP1 chip (`pinctrl-rp1`). It does **not** need WiringPi, which isn't available on current Raspberry Pi OS. You need a 64-bit Raspberry Pi OS / Debian (Bookworm or Trixie) image for the uConsole CM5, with the `clockworkpi-uconsole-cm5` overlay enabled.
+
+#### Install from a release
+
+```sh
+wget https://github.com/FutureJames/upico/releases/download/v0.3.0/upico_v0.3.0.cm5.tar.gz
+mkdir dist && tar -xzf upico_v0.3.0.cm5.tar.gz -C dist
+cd dist && sudo ./install.sh && sudo systemctl restart upico
+cd .. && rm -rf dist upico_v0.3.0.cm5.tar.gz
+```
+
+`install.sh` installs `upico` to `/usr/local/bin`, enables the `upico` systemd service and adds the udev rule for the extender. When upgrading, the `systemctl restart` makes the running service load the new binary.
+
+#### Build on the uConsole
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+. "$HOME/.cargo/env"
+git clone https://github.com/FutureJames/upico.git && cd upico
+cargo build --release --no-default-features --features cm5
+sudo install -m 755 target/release/upico /usr/local/bin/upico
+sudo cp upico.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable upico && sudo systemctl restart upico
+echo 'SUBSYSTEM=="usb",ATTRS{idVendor}=="1209",ATTRS{idProduct}=="bc07",MODE="0660",GROUP="plugdev"' | sudo tee /etc/udev/rules.d/50-upico-permissions.rules
+sudo udevadm control --reload-rules
+```
+
+#### Check that it works
+
+```sh
+systemctl is-active upico   # active
+upico power status          # AUX / VDD / USB: ON
+upico reset                 # the Pico drops off USB and comes back
+```
+
+To use `upico gpio get/set/led`, flash the GPIO extender firmware with `upico gpio install`. This replaces whatever firmware is on the Pico. Your user needs to be in the `plugdev` group to talk to the extender without `sudo`.
+
+#### Troubleshooting
+
+* **`GPIO error: No such file or directory`** in `journalctl -u upico`: a WiringPi build (`cm4`, `cm4-bookworm`) is installed. Install the `cm5` package instead. `file /usr/local/bin/upico` should report `ARM aarch64`.
+* **Check the control lines:** `gpioinfo -c gpiochip0 | grep upico` should list 8 lines (GPIO 6, 7, 16, 20, 21, 25, 26 and 27) while the service runs.
+* **`Service error: Permission denied` when running `upico service` by hand:** a root-owned `/tmp/upico.sock` is left over from the systemd service. Stop the service, then `sudo rm /tmp/upico.sock`.
+* **The Pico drive doesn't mount:** run `upico boot` and check `lsblk` for the `RPI-RP2` disk. If nothing mounts it automatically, use `-m` (and `-d /dev/sdX1` if it isn't `/dev/sda1`) with `upico install`.
+
 ### Building control app from sources
 
 1. Install rustup by following the instructions at https://rustup.rs

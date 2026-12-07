@@ -26,7 +26,8 @@ uPico is an RP2040-based expansion card for the [ClockworkPi uConsole](https://w
 - a Raspberry Pi RP2040 microcontroller (the "Pico") whose pins come out on a PMOD-compatible connector
 - switchable power outputs, each with overcurrent protection
 - a USB-C port
-- internal speakers
+- a camera connector
+- connectors for the uConsole's built-in speakers
 
 The repository contains three pieces of software and the hardware design:
 
@@ -40,6 +41,24 @@ The repository contains three pieces of software and the hardware design:
 ---
 
 ## Hardware features
+
+### What the board does
+
+| Part | What it does |
+|---|---|
+| **RP2040 microcontroller** | The main feature: a full Pico you can program with any firmware (Pico SDK, MicroPython, Rust, Arduino). It connects to the uConsole as its own USB device, separate from the USB-C port. |
+| **32-pin expansion header** | Brings 22 RP2040 pins out to a PMOD-compatible connector: GPIO0–15, 18, 19 and 26–29. Those give you digital I/O, 4 analog inputs (ADC), UART, I2C, SPI, PWM and PIO, which is the RP2040's programmable I/O block for custom protocols such as WS2812 LEDs or extra serial ports. |
+| **Switchable header power** | 3.3 V (`vdd`, which also powers the RP2040) and 5 V (`aux`) on the header, each current-limited and reporting overcurrent. Turning `vdd` off powers the Pico down completely. |
+| **Pico control from Linux** | The uConsole can reset the RP2040 (`upico reset`), put it in its bootloader (`upico boot`), and flash it (`upico install`) without you touching a button. |
+| **GPIO extender firmware** | Optional. With it, the header pins work as GPIO and analog inputs for the uConsole, from the command line (`upico gpio get/set`) without writing any firmware. |
+| **USB-C port** | Extra host port on the uConsole's USB hub, with switchable, current-limited 5 V and ESD protection. The RP2040 isn't connected to it. |
+| **Camera connector** | Passes the uConsole's 4-lane camera interface (CAM1) through to a 22-pin ribbon connector, with camera enable and LED lines. The camera's I2C needs resistors soldered on first, and it's unconfirmed whether the camera path works on a CM5. See [uConsole expansion slot](#uconsole-expansion-slot). |
+| **Speaker connectors** | Pass the uConsole's speaker outputs through, so the built-in speakers keep working with the uPico installed. |
+| **LED** | On RP2040 GPIO25, like a standard Pico (`upico gpio led` with the extender firmware). |
+
+The uPico's main job is the RP2040 and its header. It gives the uConsole real-time I/O that Linux on the CM4 or CM5 handles poorly, such as precise timing, analog inputs and custom protocols, and the uConsole can program and power-control it. The USB-C port is an add-on.
+
+### How each feature is controlled
 
 These are taken from `docs/upico.d2` (the design diagram) and the readme.
 
@@ -476,6 +495,34 @@ The firmware keeps the direction mask in RAM, so after a reset or power-up every
 
 The host side of this protocol is in `src/extender.rs`, using `rusb` with a 100 ms timeout.
 
+**Compared with the host's own GPIO.** The extender doesn't pass signals through to the host. Every read or write is a USB request from a program on the host to the RP2040, which then drives or reads its own pins:
+
+```
+upico gpio set 3=1        (a program on the uConsole)
+  └─ libusb (rusb): USB control transfer to device 1209:bc07
+       └─ USB hub port 4 → RP2040 extender firmware
+            └─ PIO state machine drives GPIO3 high
+```
+
+To Linux, the extender is only a USB device with a vendor-specific interface. On a CM4 or CM5 the native pins have a Linux gpiochip (`pinctrl-bcm2711` or `pinctrl-rp1`), which the `upico` service itself uses for RUN, BOOT and the power switches. The extender's pins don't get one:
+
+| | Host GPIO (CM4/CM5) | Extender pins |
+|---|---|---|
+| Linux gpiochip (`gpiodetect`, `gpioget`, `gpioset`, libgpiod) | Yes | **No** |
+| gpiozero, RPi.GPIO, `pinctrl`, device tree overlays | Yes | **No** |
+| How you use them | Any GPIO library | Only `upico gpio …`, or your own program sending the same USB requests |
+| Edge interrupts (wait for a pin to change) | Yes | **No**: you have to poll |
+| Speed | Microseconds per change | One USB round trip per command, roughly a millisecond or more |
+| Hardware I2C/SPI/UART/PWM on those pins for Linux | Yes | **No**: digital in/out and 4 ADC readings only |
+| Pin directions after a Pico reset | Kept by the kernel | Lost: all pins start as inputs |
+
+So the extender suits slow, simple jobs: switching a relay, reading a button now and then, or sampling an analog sensor. It isn't a drop-in for native Raspberry Pi GPIO, and code written for gpiozero or libgpiod won't find these pins.
+
+There are two other ways to use the RP2040:
+
+1. **Your own firmware for the job:** for example, firmware that speaks a serial protocol over USB, or that handles a sensor directly and sends finished results. This is usually the best use of the RP2040, because it does the timing-critical work itself.
+2. **Firmware that copies an I/O adapter Linux already supports.** Linux has a driver (`dln2`) for an adapter type that provides a real gpiochip plus I2C and SPI buses, and there are community RP2040 firmwares that copy that adapter, such as notro's `pico-usb-io-board`. With one of them, the RP2040's pins would show up in `gpiodetect` and work with libgpiod and Linux I2C/SPI drivers. This hasn't been tried on the uPico, and you'd need to check that your kernel includes the `dln2` driver.
+
 **Building the firmware.** `extender/.cargo/config.toml` sets the target, the linker scripts and `probe-run --chip RP2040` as the runner. You can switch the runner to `elf2uf2-rs -d` to flash over USB instead. The prebuilt `src/resources/extender.uf2` is what gets embedded in `upico`, and CI doesn't rebuild it.
 
 ---
@@ -590,14 +637,94 @@ On the uPico:
 - **Fault lines are active low**, each pulled up to 3.3 V through 10 kΩ on the uPico.
 - **Camera I2C has three routes, and none is connected as shipped.** Fit one pair of resistors: R6/R7 for slot GPIO28/29, R8/R9 for slot GPIO44/45, or R12/R13 for the RP2040's GPIO18/19. The bus has 2.2 kΩ pull-ups. On a CM4, SDA0/SCL0 (option 2) is the module's camera and display I2C bus.
 
+### Other CM GPIO on the mainboard
+
+The uConsole has no user GPIO header. On a CM4 or CM5, the CM's GPIO0–27 go to these places:
+
+| CM GPIO | Used for | Reachable outside the slot? |
+|---|---|---|
+| 0, 1 | I2C bus to the AXP228 power chip (address 0x34) | Yes, on J3 pins 27/28 (see below) |
+| 2 | AXP228 interrupt | In use |
+| 3, 4, 5 | AP6256 WiFi/BT module: `WL_REG_ON`, `WL_HOST_WAKE`, `BT_REG_ON` | On J3, but shared with the module |
+| 8, 9 | LCD reset, backlight | In use |
+| 10, 11 | Headphone detect, speaker amp enable | In use |
+| 12, 13 | Audio PWM, left and right | In use |
+| 22 | Mainboard net `IGPIO0`, to one pad of R124 (not fitted) | Yes, solder to the R124 pad |
+| 6, 7, 14–21, 23–27 | Expansion slot `GPIO28`–`GPIO45` ([table above](#gpio-lines-on-a-cm4-or-cm5)) | Only through a slot card |
+
+The mainboard's own WiFi lines on its GPIO6, 7 and 14–27 (UART, PCM, SDIO) aren't connected to the CM on the CM4 adapter.
+
+**J3, the 40-pin "GPIOS" FPC socket.** It's on the module side of the board, along the edge below the module socket. The socket is fitted on a v3.14 V5 board. It's laid out like a Pi header: 3.3 V on pin 1, 5 V (`SYS_5V`) on pins 2/4, and pins named `GPIOxx`. Those names are the mainboard's nets, though, not CM GPIO numbers.
+
+The socket is there because the same mainboard is used in the DevTerm, and in uConsoles with an A04, A06 or R01 core. On those cores all of the mainboard's GPIO0–27 reach the processor, and the DevTerm's extension board (thermal printer, extra USB) plugs into this socket. The CM4 adapter connects only the lines a CM uConsole needs, so on a CM4 or CM5 the socket is only partly live, and its live pins are already in use:
+
+| J3 pins | On a CM4 or CM5 |
+|---|---|
+| 3.3 V (pin 1), 5 V (pins 2, 4) and ground | Live |
+| 12 GPIO pins: mainboard GPIO0–5 and 8–13 | Connected to CM GPIO0–5 and 8–13, all already in use (table below) |
+| 14 GPIO pins: mainboard GPIO6, 7 and 14–27 | Connected only to the AP6256's UART, PCM and SDIO lines; the CM can't reach them |
+
+The pins that reach the CM:
+
+| J3 pin | Mainboard net | CM GPIO | Use |
+|---|---|---|---|
+| 3 | GPIO2 | 2 | AXP228 interrupt |
+| 5 | GPIO3 | 3 | AP6256 `WL_REG_ON` (input to the module) |
+| 7 | GPIO4 | 4 | AP6256 `WL_HOST_WAKE` (output from the module) |
+| 19, 21, 23, 24 | GPIO10, 9, 11, 8 | 10, 9, 11, 8 | Headphone detect, backlight, amp enable, LCD reset |
+| 27, 28 | GPIO0, GPIO1 | 0, 1 | AXP228 I2C SDA, SCL |
+| 29 | GPIO5 | 5 | AP6256 `BT_REG_ON` (input to the module) |
+| 32, 33 | GPIO12, 13 | 12, 13 | Audio PWM |
+
+**Don't treat J3 as a spare header.** A wrong connection on its live pins can disturb:
+- the power chip's I2C bus (pins 27/28) or interrupt (pin 3)
+- LCD reset (pin 24) or the backlight (pin 21)
+- audio (pins 19, 23, 32, 33)
+
+What is and isn't usable:
+
+- **The AP6256 (U201) is fitted even on CM boards,** so GPIO3–5 aren't free. Driving GPIO3 or GPIO5 switches the unused module's WiFi or Bluetooth power, and the module drives GPIO4 whenever it's powered.
+- **The most useful thing on J3 is the I2C bus.** An I2C GPIO expander (MCP23017 or PCA9555, with Linux's `mcp23017` or `pca953x` overlay) on a J3 breakout adds 8–16 GPIOs. Two cautions:
+  - The bus also carries the AXP228, so a wiring fault can upset battery and power control.
+  - Its 2.2 kΩ pull-ups (R118/R119) appear to go to the AXP228's RTC rail, not to 3.3 V. Measure the idle voltage on pins 27/28 before choosing an expander, and don't add pull-ups of your own.
+
+**R124, a solder point for CM GPIO22.** R124 is an 0402 footprint just above the module socket, beside R104 and the AXP228 (U101).
+- **What it's for:** it's meant to connect the power-button line (`PWRON`) to `IGPIO0`, which the CM4 adapter routes to CM GPIO22. With R124 fitted as a 0 Ω part, the CM could read the power button.
+- **It isn't fitted,** so GPIO22 connects only to one of its pads.
+- **Which pad to use:** with the power off, check each pad for continuity to the CM's GPIO22 (CM connector pin 46). Use the pad that connects. The other pad is `PWRON` and must stay unconnected.
+- **It's plain 3.3 V CM GPIO** with no protection, so add a series resistor of about 330 Ω–1 kΩ for anything outside the case.
+
+**Ruled out:**
+- The AXP228's own `GPIO0`/`GPIO1` belong to the power chip, not the CM; one drives LED D102.
+- The microSD slot uses the CM's dedicated SD interface, not GPIO.
+- The mainboard's JTAG (`VC_TCK` etc.) and `IGPIO1` aren't connected to the CM on the adapter.
+
+### The CM4 adapter's optional parts
+
+The CM4 adapter ("RPI CM4 to CPI v3.14 Adapter", which also holds the CM5) has several empty footprints, all in one corner. **None of them is on a GPIO line:** every GPIO goes straight from the SO-DIMM edge to the module connectors. The back of the board has no parts.
+
+| Parts | What they are | Fitted? |
+|---|---|---|
+| U1 (ETA1096), L1, C1–C3, R2–R7 | Optional power converter whose output is the module's +5 V input (`CM_VBAT`) | No. The module's +5 V comes straight from the mainboard on SO-DIMM pins 197–200. |
+| SW1 (2-position switch) | Pulls `nRPIBOOT` (USB boot mode) and `EEPROM_nWP` (EEPROM write protect) to ground | No |
+| Q1 (BSS138), R8, R9 | Level shifter for the HDMI hot-plug signal | Yes |
+| R1 (0 Ω) | Links the mainboard's `RUN` line to the CM's `RUN_PG` pin | No |
+
+- **SW1's `nRPIBOOT` pad is the only useful one.** Grounding it at power-on starts the CM in USB boot mode, for flashing the eMMC with `rpiboot`. Whether the CM's USB boot port is reachable inside the uConsole hasn't been checked.
+- **R1 is empty,** so the mainboard's `RUN` line (driven by the AXP228's `PWROK`) doesn't reach the module. The mainboard can't reset or hold the CM through it; the CM starts when its +5 V input comes up.
+
 ### Sources and how far this is confirmed
 
 - **uPico side:** `pcb/upico.kicad_pcb` and `pcb/upico.kicad_sch` in this repository.
 - **Mainboard and adapter:** ClockworkPi's published schematics in [clockworkpi/uConsole](https://github.com/clockworkpi/uConsole): `clockwork_Mainboard_V3.14_Schematic.pdf` and `clockwork_Adapter_CM4_Schematic.pdf`. ClockworkPi publishes PDF schematics and Gerber files, but no editable CAD projects.
+- **Mainboard layout:** the same repository's `PCB/CPI_3.14_Mainboard_V5_Gerber.7z` has the copper and silkscreen layers and a placement file (`smt_loc.txt`, positions in mils). J3, R124 and U201 are on the module side of the board.
+- **Checked on a real v3.14 V5 mainboard (photos):** J3's socket and the AP6256 (U201) are fitted, R104 is fitted and R124 is not.
+- **Checked on a real CM4 adapter (photos):** U1, L1, SW1 and their passives aren't fitted; Q1, R8 and R9 are. R1 isn't fitted.
 - **Checked on a uConsole CM5:** RUN, BOOT and all three enables work through the `cm5` build. With no fault, BCM 20 and 25 read high even with the CM5's internal pull-downs on, which shows the uPico's pull-ups reach them. BCM 7 also reads high, but its internal pull-up is on, so that reading doesn't prove the connection.
 - **Not confirmed:**
   - ClockworkPi publishes no separate CM5 adapter schematic. The CM5 keeps the CM4's GPIO pins in the same places, and the CM5 tests above match the CM4 adapter's routing.
   - Raspberry Pi changed some camera and display pins on the CM5. Whether the CAM1 lanes reach a working CM5 camera port hasn't been checked.
+  - Whether Linux on the CM5 has claimed GPIO3–5 or 22 (`pinctrl get 0-27`), and the voltage on the AXP228 I2C bus.
 
 ---
 

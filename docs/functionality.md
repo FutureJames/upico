@@ -10,6 +10,7 @@ This document covers everything in the repository: the hardware features, the `u
 - [The upico service](#the-upico-service)
 - [GPIO extender firmware](#gpio-extender-firmware)
 - [Platform builds and control pins](#platform-builds-and-control-pins)
+- [uConsole expansion slot](#uconsole-expansion-slot)
 - [Expansion header pinout](#expansion-header-pinout)
 - [Installation files](#installation-files)
 - [Building, CI and releases](#building-ci-and-releases)
@@ -498,6 +499,105 @@ Each uConsole core module wires the uPico control lines to different host GPIOs.
 - `cm4-bookworm` uses WiringPi numbers for the same physical pins as `cm4`/`cm4-gpiod`. For example, WiringPi 22 is BCM 6.
 - `a04` is a placeholder full of `todo!()` and doesn't compile.
 - Per the readme's errata, overcurrent reporting isn't supported on a CM4 with uPico PCB rev 0x02.
+- The `cm4` build's AUX_OCP pin (29) doesn't match ClockworkPi's CM4 adapter schematic, which routes that line to BCM 7. The `cm4-gpiod` and `cm5` builds use 7. See [uConsole expansion slot](#uconsole-expansion-slot).
+
+---
+
+## uConsole expansion slot
+
+The uPico plugs into the uConsole mainboard's expansion slot, the same slot the 4G module uses. This section traces each slot pin from the uPico, through the mainboard, to the compute module. It explains where the pin numbers in [Platform builds and control pins](#platform-builds-and-control-pins) come from.
+
+### The path
+
+```
+uPico edge connector (J1)
+  └─ mainboard expansion slot (J4, a mini PCIe socket with ClockworkPi's own pinout)
+       ├─ USB lines ─────── mainboard USB 2.0 hub (U501), ports 3 and 4
+       ├─ speaker lines ─── mainboard speaker amplifiers
+       └─ GPIO28–GPIO45 and CAM1 ── mainboard SO-DIMM socket ── core board
+                                     (A04, A06, R01, or the CM4 adapter that also holds a CM5)
+```
+
+The slot's `GPIO28`–`GPIO45` names are the mainboard's own net names, not any processor's GPIO numbers. Each core board connects those nets to its own chip, so every platform needs its own pin table. The `r01` table uses the slot numbers as they are. On the CM4 adapter, the lines go to BCM GPIOs on the module's connector.
+
+### Slot pinout
+
+The middle columns are the uConsole side: what the mainboard provides at each pin, whatever card is plugged in. Names in code font there are the net names on the mainboard schematic's slot connector (J4), so you can check them against ClockworkPi's PDF. The outer **uPico signal** columns give the uPico's net on each pin, from `pcb/upico.kicad_pcb`. The [next table](#gpio-lines-on-a-cm4-or-cm5) explains what each GPIO line does.
+
+| uPico signal | uConsole signal | Pin | | Pin | uConsole signal | uPico signal |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SPK_LP` | Speaker L+ (`SPK_LP`) | 1 | | 2 | 5 V (`SYS_5V`) | `+5V` |
+| `SPK_LN` | Speaker L− (`SPK_LN`) | 3 | | 4 | 5 V (`SYS_5V`) | `+5V` |
+| `GND` | Ground (`GND`) | 5 | | 6 | 5 V (`SYS_5V`) | `+5V` |
+| `USB_DP` | USB D+, hub port 3 (`DP3`) | 7 | | 8 | 5 V (`SYS_5V`) | `+5V` |
+| `USB_DN` | USB D−, hub port 3 (`DM3`) | 9 | | 10 | 5 V (`SYS_5V`) | `+5V` |
+| `GND` | Ground (`GND`) | 11 | | 12 | Ground (`GND`) | `GND` |
+| `PICO_USB_DP` | USB D+, hub port 4 (`DP4`) | 13 | | 14 | Speaker R+ (`SPK_RP`) | `SPK_RP` |
+| `PICO_USB_DN` | USB D−, hub port 4 (`DM4`) | 15 | | 16 | Speaker R− (`SPK_RN`) | `SPK_RN` |
+| `+3.3V` | 3.3 V (`3V3`) | 17 | | 18 | `GPIO28` | `I2C_SDA` via R6 (not fitted) |
+| `+3.3V` | 3.3 V (`3V3`) | 19 | | 20 | `GPIO29` | `I2C_SCL` via R7 (not fitted) |
+| `GND` | Ground (`GND`) | 21 | | 22 | `GPIO30` | `VBUS_FLT` |
+| `CAM_DP3` | Camera lane 3+ (`CAM1_DP3`) | 23 | | 24 | `GPIO31` | `VBUS_EN` |
+| `CAM_DN3` | Camera lane 3− (`CAM1_DN3`) | 25 | | 26 | `GPIO32` | _not connected_ |
+| `GND` | Ground (`GND`) | 27 | | 28 | `GPIO33` | _not connected_ |
+| `CAM_DP2` | Camera lane 2+ (`CAM1_DP2`) | 29 | | 30 | `GPIO34` | _not connected_ |
+| `CAM_DN2` | Camera lane 2− (`CAM1_DN2`) | 31 | | 32 | `GPIO35` | `VDD_FLT` |
+| `GND` | Ground (`GND`) | 33 | | 34 | `GPIO36` | `VDD_EN` |
+| `CAM_CP` | Camera clock+ (`CAM1_CP`) | 35 | | 36 | `GPIO37` | `PICO_BOOT` |
+| `CAM_CN` | Camera clock− (`CAM1_CN`) | 37 | | 38 | `GPIO38` | `PICO_RUN` |
+| `GND` | Ground (`GND`) | 39 | | 40 | `GPIO39` | `EXT_5V_FLT` |
+| `CAM_DP1` | Camera lane 1+ (`CAM1_DP1`) | 41 | | 42 | `GPIO40` | `EXT_5V_EN` |
+| `CAM_DN1` | Camera lane 1− (`CAM1_DN1`) | 43 | | 44 | `GPIO41` | _not connected_ |
+| `GND` | Ground (`GND`) | 45 | | 46 | `GPIO42` | `CAM_EN` |
+| `CAM_DP0` | Camera lane 0+ (`CAM1_DP0`) | 47 | | 48 | `GPIO43` | `CAM_LED` |
+| `CAM_DN0` | Camera lane 0− (`CAM1_DN0`) | 49 | | 50 | `GPIO44` | `I2C_SDA` via R8 (not fitted) |
+| `GND` | Ground (`GND`) | 51 | | 52 | `GPIO45` | `I2C_SCL` via R9 (not fitted) |
+
+On the uPico:
+
+- **USB port 4** (`PICO_USB_DP`/`PICO_USB_DN`) goes to the RP2040's USB, through 27 Ω resistors. That's why the Pico shows up in the kernel log as `usb 1-1.4`.
+- **USB port 3** (`USB_DP`/`USB_DN`) goes to the USB-C socket through an ESD protection chip (USBLC6). Its 5 V comes from the USB power switch.
+- **Speaker lines** pass straight through to the two speaker connectors.
+- **Camera lanes** pass straight through to the 22-pin, 0.5 mm camera connector. On the uPico that connector is also called J4, separate from the mainboard's J4.
+- **5 V** (`+5V`) feeds the USB and AUX power switches. **3.3 V** (`+3.3V`) feeds the VDD switch, the fault-line pull-ups and the camera connector.
+- **Power switch names differ from `upico`'s:** the `VBUS_*` lines are the switch `upico` calls `usb`, and the `EXT_5V_*` lines are `aux`. `*_EN` is the enable and `*_FLT` the fault output.
+- **Pins marked "not fitted"** reach the camera's I2C bus only if you solder that resistor.
+
+### GPIO lines on a CM4 or CM5
+
+| Slot pin | Slot net | uPico signal | CM connector pin | CM4/CM5 GPIO |
+|---|---|---|---|---|
+| 18 | GPIO28 | Camera I2C SDA, option 1 (R6, not fitted) | 49 | 18 |
+| 20 | GPIO29 | Camera I2C SCL, option 1 (R7, not fitted) | 26 | 19 |
+| 22 | GPIO30 | **USB_OCP**: USB switch fault | 27 | 20 |
+| 24 | GPIO31 | **USB_EN**: USB switch enable | 25 | 21 |
+| 26 | GPIO32 | not connected | 55 | 14 (UART0 TX) |
+| 28 | GPIO33 | not connected | 51 | 15 (UART0 RX) |
+| 30 | GPIO34 | not connected | 45 | 24 |
+| 32 | GPIO35 | **VDD_OCP**: VDD switch fault | 41 | 25 |
+| 34 | GPIO36 | **VDD_EN**: VDD switch enable | 24 | 26 |
+| 36 | GPIO37 | **BOOT**: through 1 kΩ to the flash chip's CS | 48 | 27 |
+| 38 | GPIO38 | **RUN**: RP2040 reset | 30 | 6 |
+| 40 | GPIO39 | **AUX_OCP**: AUX switch fault | 37 | 7 |
+| 42 | GPIO40 | **AUX_EN**: AUX switch enable | 29 | 16 |
+| 44 | GPIO41 | not connected | 50 | 17 |
+| 46 | GPIO42 | Camera enable (camera connector pin 17) | 97 (`Camera_GPIO`) | — |
+| 48 | GPIO43 | Camera LED (camera connector pin 18) | 47 | 23 |
+| 50 | GPIO44 | Camera I2C SDA, option 2 (R8, not fitted) | 82 (`SDA0`) | — |
+| 52 | GPIO45 | Camera I2C SCL, option 2 (R9, not fitted) | 80 (`SCL0`) | — |
+
+- **BOOT works like the BOOTSEL button.** Holding the flash chip's CS low while the RP2040 resets stops it reading the flash, so the boot ROM starts the USB bootloader.
+- **Fault lines are active low**, each pulled up to 3.3 V through 10 kΩ on the uPico.
+- **Camera I2C has three routes, and none is connected as shipped.** Fit one pair of resistors: R6/R7 for slot GPIO28/29, R8/R9 for slot GPIO44/45, or R12/R13 for the RP2040's GPIO18/19. The bus has 2.2 kΩ pull-ups. On a CM4, SDA0/SCL0 (option 2) is the module's camera and display I2C bus.
+
+### Sources and how far this is confirmed
+
+- **uPico side:** `pcb/upico.kicad_pcb` and `pcb/upico.kicad_sch` in this repository.
+- **Mainboard and adapter:** ClockworkPi's published schematics in [clockworkpi/uConsole](https://github.com/clockworkpi/uConsole): `clockwork_Mainboard_V3.14_Schematic.pdf` and `clockwork_Adapter_CM4_Schematic.pdf`. ClockworkPi publishes PDF schematics and Gerber files, but no editable CAD projects.
+- **Checked on a uConsole CM5:** RUN, BOOT and all three enables work through the `cm5` build. With no fault, BCM 20 and 25 read high even with the CM5's internal pull-downs on, which shows the uPico's pull-ups reach them. BCM 7 also reads high, but its internal pull-up is on, so that reading doesn't prove the connection.
+- **Not confirmed:**
+  - ClockworkPi publishes no separate CM5 adapter schematic. The CM5 keeps the CM4's GPIO pins in the same places, and the CM5 tests above match the CM4 adapter's routing.
+  - Raspberry Pi changed some camera and display pins on the CM5. Whether the CAM1 lanes reach a working CM5 camera port hasn't been checked.
 
 ---
 

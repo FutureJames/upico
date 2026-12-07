@@ -1,0 +1,512 @@
+# μPico: features and commands
+
+This document covers everything in the repository: the hardware features, the `upico` control app and each of its commands, the background service, the GPIO extender firmware, the platform builds, and the build/release pipeline. It is based on the source code at v0.3.0.
+
+- [Overview](#overview)
+- [Hardware features](#hardware-features)
+- [How the pieces fit together](#how-the-pieces-fit-together)
+- [Command reference](#command-reference)
+- [The upico service](#the-upico-service)
+- [GPIO extender firmware](#gpio-extender-firmware)
+- [Platform builds and control pins](#platform-builds-and-control-pins)
+- [Expansion header pinout](#expansion-header-pinout)
+- [Installation files](#installation-files)
+- [Building, CI and releases](#building-ci-and-releases)
+- [Repository layout](#repository-layout)
+- [Behaviour notes and quirks](#behaviour-notes-and-quirks)
+
+---
+
+## Overview
+
+uPico is an RP2040-based expansion card for the [ClockworkPi uConsole](https://www.clockworkpi.com/uconsole). It plugs into the uConsole's expansion slot and adds:
+
+- a Raspberry Pi RP2040 microcontroller (the "Pico") whose pins come out on a PMOD-compatible connector
+- switchable power outputs, each with overcurrent protection
+- a USB-C port
+- internal speakers
+
+The repository contains three pieces of software and the hardware design:
+
+| Part | Location | Runs on | Purpose |
+|---|---|---|---|
+| `upico` control app | `src/` | uConsole (Linux) | CLI and background service: power switching, Pico reset/bootloader, firmware install, GPIO access |
+| GPIO extender firmware | `extender/` | RP2040 | Turns the Pico into a USB GPIO and ADC device that the `upico gpio` commands talk to |
+| Prebuilt extender image | `src/resources/extender.uf2` | — | Embedded in the `upico` binary and flashed by `upico gpio install` |
+| Hardware | `pcb/`, `docs/` | — | KiCad schematic and PCB, schematic PDF, interactive BOM, 3D-printable cover |
+
+---
+
+## Hardware features
+
+These are taken from `docs/upico.d2` (the design diagram) and the readme.
+
+| Feature | How it's controlled | Details |
+|---|---|---|
+| **RP2040 (Pico)** | `upico reset`, `upico boot`, `upico install` | Connected to the uConsole over USB. Its RUN (reset) and BOOT (BOOTSEL) lines are wired to host GPIOs. |
+| **Pico / 3.3 V power switch (VDD)** | `upico power … vdd` | Powers the RP2040 **and** the 3.3 V (`VDD`) pins on the expansion header. Turning VDD off powers the Pico down. |
+| **5 V power switch (AUX)** | `upico power … aux` | Switches the 5 V `AUX` pins on the expansion header. Not available on the A06 build. |
+| **USB-C power switch (USB)** | `upico power … usb` | Switches power to the USB-C (USB 2.0) port. The port's data lines go to the uConsole's USB. |
+| **Overcurrent flags (OCP)** | `upico power status` | Each of the three switches reports overcurrent on a host GPIO (active low). Only some builds read them; see [platform builds](#platform-builds-and-control-pins). |
+| **Expansion header** | `upico gpio …` (with extender firmware) | 32-pin double-double PMOD-compatible connector. It carries RP2040 IO0–IO15, IO18, IO19 and IO26–IO29, plus 3.3 V, 5 V and GND. Run `upico pinout` to see it. |
+| **LED** | `upico gpio led` (with extender firmware) | On RP2040 GPIO25. |
+| **Internal speakers** | none | Passive hardware feature. It has no software control in this repository. |
+
+---
+
+## How the pieces fit together
+
+```
+          user
+           │  upico <command>
+           ▼
+┌─────────────────────┐   MessagePack over          ┌───────────────────────┐
+│  upico CLI          │   /tmp/upico.sock           │  upico service        │
+│  (any user)         │ ──────────────────────────► │  (systemd, root)      │
+│                     │   reset / boot / power      │  holds host GPIO lines│
+└─────────┬───────────┘                             └──────────┬────────────┘
+          │ USB vendor control transfers                       │ host GPIO
+          │ (gpio get/set/led)                                 │ RUN, BOOT, *_EN, *_OCP
+          ▼                                                    ▼
+┌─────────────────────┐   USB                       ┌───────────────────────┐
+│ RP2040 running the  │ ◄─────────────────────────► │  uPico board          │
+│ GPIO extender fw    │                             │  power switches, LED, │
+│ (1209:bc07)         │                             │  PMOD header          │
+└─────────────────────┘                             └───────────────────────┘
+```
+
+There are two separate control paths:
+
+1. **Power and Pico control go through the service.** The commands `reset`, `boot`, `install`, `gpio install` and `power …` send a request over a Unix socket to the long-running `upico service`. The service owns the host GPIO lines (RUN, BOOT, the three enable lines and the three OCP lines). Because of this, normal users can control power without root.
+2. **GPIO and LED go straight to the Pico over USB.** The commands `gpio get`, `gpio set` and `gpio led` talk directly to the RP2040 with USB vendor control requests. This needs the GPIO extender firmware on the Pico, and USB access through the `plugdev` udev rule. The service isn't involved.
+
+---
+
+## Command reference
+
+General usage:
+
+```
+upico <COMMAND>
+upico --help | -h
+upico --version | -V
+```
+
+| Command | Needs the service | Needs the extender firmware | Summary |
+|---|---|---|---|
+| [`reset`](#upico-reset) | ✔ | | Reset the Pico |
+| [`boot`](#upico-boot) | ✔ | | Reset into the USB bootloader, optionally mount it |
+| [`install`](#upico-install) | ✔ | | Flash a UF2 firmware file |
+| [`power on/off/cycle`](#upico-power) | ✔ | | Switch the VDD, USB or AUX power line |
+| [`power status`](#upico-power-status) | ✔ | | Show power and overcurrent state |
+| [`gpio get`](#upico-gpio-get) | | ✔ | Read pin modes, levels and ADC values |
+| [`gpio set`](#upico-gpio-set) | | ✔ | Set pin modes and levels |
+| [`gpio led`](#upico-gpio-led) | | ✔ | Turn the board LED on or off |
+| [`gpio install`](#upico-gpio-install) | ✔ | | Flash the bundled extender firmware |
+| [`pinout`](#upico-pinout) | | | Print the header pinout |
+| [`generate`](#upico-generate) | | | Print shell completions |
+| `service` (hidden) | — | | Run the background service; see [The upico service](#the-upico-service) |
+
+### `upico reset`
+
+Resets the Pico, which then restarts with whatever firmware is in its flash.
+
+```
+upico reset
+```
+
+What the service does (`Gpio::reset_pico(false)`):
+
+1. Turns VDD off. This powers down both the Pico and the 3.3 V header pins.
+2. Holds RUN low and leaves BOOT released (high).
+3. Waits 200 ms.
+4. Turns VDD back on and releases RUN.
+
+The Pico drops off USB and re-enumerates about 0.4 s later.
+
+### `upico boot`
+
+Resets the Pico into the RP2040 ROM USB bootloader. The Pico then appears as the `RPI-RP2` mass-storage drive (USB `2e8a:0003`).
+
+```
+upico boot [-m] [-d <PICO_DEV>]
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-m` | off | Also mount the drive with `udisksctl mount -b <PICO_DEV>` |
+| `-d <PICO_DEV>` | `/dev/sda1` | Block device to mount when `-m` is given |
+
+This runs the same sequence as `reset`, except BOOT is held low during the reset and released 100 ms after RUN goes high (`Gpio::reset_pico(true)`).
+
+With `-m`, the CLI waits up to about 10 s for `<PICO_DEV>` to appear, then tries `udisksctl mount` up to 50 times. If none of them succeed, it prints `Failed to mount Pico drive`.
+
+### `upico install`
+
+Flashes a UF2 firmware file to the Pico through the bootloader drive.
+
+```
+upico install [-p <PICO_PATH>] [-m] [-d <PICO_DEV>] <FIRMWARE>
+```
+
+| Argument / option | Default | Meaning |
+|---|---|---|
+| `<FIRMWARE>` | required | Path to a `.uf2` file |
+| `-p <PICO_PATH>` | `/media/$USER/RPI-RP2` | Where the drive is mounted. `$USER` defaults to `pi` if it isn't set. |
+| `-m` | off | Mount the drive yourself with `udisksctl` instead of waiting for auto-mount |
+| `-d <PICO_DEV>` | `/dev/sda1` | Block device to mount when `-m` is given |
+
+Steps:
+
+1. Asks the service to enter the bootloader, as `boot` does.
+2. Without `-m`, it waits up to about 10 s for `<PICO_PATH>` to appear, which relies on desktop auto-mount. With `-m`, it mounts `<PICO_DEV>` and uses the mount point that `udisksctl` reports.
+3. Copies the file to `<mount>/fw.uf2`. The RP2040 bootloader flashes it and reboots into the new firmware.
+
+Example:
+
+```sh
+wget https://rptl.io/pico-blink
+upico install pico-blink          # with auto-mount
+upico install -m pico-blink       # if auto-mount is disabled
+```
+
+### `upico power`
+
+Switches one power line.
+
+```
+upico power on    <LINE>
+upico power off   <LINE>
+upico power cycle <LINE>
+```
+
+| `<LINE>` | Controls |
+|---|---|
+| `vdd` | RP2040 power and the 3.3 V header pins |
+| `usb` | USB-C port power |
+| `aux` | 5 V header pins. Only on builds with an AUX switch, which is every build except `a06`. |
+
+Line names are case-insensitive. `cycle` turns the line off, waits 100 ms, then turns it back on.
+
+The enable pins are active low: the service drives a pin **low** to turn its line **on**. When the service starts, it turns all lines on.
+
+### `upico power status`
+
+Prints the state of each power line. It also shows `[OCP]` when that line's overcurrent flag is active.
+
+```
+$ upico power status
+AUX:  ON
+VDD:  ON
+USB:  ON
+```
+
+On builds without overcurrent reporting (`cm4`, `a06`), this command is hidden from `--help`. It still runs, but the overcurrent column is never shown. The `AUX` row only appears on builds with an AUX switch.
+
+### `upico gpio get`
+
+Reads the RP2040 header pins through the extender firmware.
+
+```
+upico gpio get [PIN]
+```
+
+With no `PIN`, it prints all 16 digital pins (mode and level), then the 4 ADC channels:
+
+```
+GPIO0   Input   0
+…
+GPIO15  Input   0
+GPIO26  Analog  66
+GPIO27  Analog  68
+GPIO28  Analog  68
+GPIO29  Analog  66
+```
+
+With a `PIN`:
+
+| `PIN` | Prints |
+|---|---|
+| `0`–`15` | `0` or `1`: the pin level |
+| `26`–`29` | The raw ADC reading for that pin (RP2040 12-bit ADC, 0–4095) |
+| anything else | `Invalid GPIO number` |
+
+### `upico gpio set`
+
+Sets the mode and level of one or more header pins (0–15).
+
+```
+upico gpio set <PIN=VALUE>[,<PIN=VALUE>…]
+```
+
+| `VALUE` | Effect |
+|---|---|
+| `1` | Output, driven high |
+| `0` | Output, driven low |
+| `i` | Input (high impedance) |
+
+Example: `upico gpio set 0=1,3=0,7=i`
+
+It reads the current state first, changes only the pins you list, then writes the whole state back, so other pins keep their settings. A pin number of 16 or more gives `Invalid GPIO number`. An unrecognised `VALUE` is silently ignored.
+
+### `upico gpio led`
+
+Turns the board LED (RP2040 GPIO25) on or off.
+
+```
+upico gpio led on
+upico gpio led off
+```
+
+Any other value gives `Invalid LED mode`.
+
+### `upico gpio install`
+
+Flashes the GPIO extender firmware that is embedded in the `upico` binary (`src/resources/extender.uf2`). It takes the same options as `install`, without the firmware argument:
+
+```
+upico gpio install [-p <PICO_PATH>] [-m] [-d <PICO_DEV>]
+```
+
+This replaces whatever firmware is on the Pico. After it reboots, the Pico appears on USB as `1209:bc07 uPico GPIO Extender`.
+
+If you run a `gpio get/set/led` command and the extender isn't found, the CLI prints:
+
+```
+Pico extender not found.
+Command for flashing extender firmware: "upico gpio install".
+```
+
+### `upico pinout`
+
+Prints the expansion header pinout as a coloured ANSI diagram.
+
+```
+upico pinout       # pin names only
+upico pinout -f    # with physical pin numbers and alternate functions (UART/I2C/SPI/ADC)
+```
+
+### `upico generate`
+
+Prints a shell completion script.
+
+```
+upico generate <bash|elvish|fish|powershell|zsh>
+```
+
+Example: `upico generate bash | sudo tee /etc/bash_completion.d/upico`
+
+### Error messages
+
+| Message | Cause |
+|---|---|
+| `Service error: …` | Couldn't reach or start the service, for example `Connection refused` or `No such file or directory` when it isn't running |
+| `GPIO error: …` | The service couldn't open its host GPIO lines at startup |
+| `IO error: …` | File copy or socket write failed, for example writing `fw.uf2` |
+| `Failed to mount Pico drive` | `-m` given and `udisksctl mount` never succeeded |
+| `Invalid power line name` / `Invalid GPIO number` / `Invalid LED mode` | Bad argument. (`Invalid ADC channel` is defined in the code but never used.) |
+| `Parse error: …` | A pin number in `gpio set` isn't a number |
+| `Pico extender not found…` | `gpio` command used without the extender firmware running |
+| `USB error: …` | Other USB failure talking to the extender, for example `Access denied` without the udev rule or `plugdev` membership |
+| `Protocol error: …` / `Decode error: …` | Bad reply from the service, or `udisksctl` output that isn't valid UTF-8 |
+
+---
+
+## The upico service
+
+`upico service` is a hidden subcommand. It's run by `upico.service` under systemd (`ExecStart=/usr/local/bin/upico service`, `WantedBy=multi-user.target`).
+
+**Startup** (`Service::start`):
+
+1. If `/tmp/upico.sock` exists but nothing is listening on it, the service deletes it.
+2. It binds the Unix socket `/tmp/upico.sock` and sets mode `0766`, so any local user can send requests.
+3. It opens the host GPIO lines (`Gpio::try_new`):
+   - outputs: RUN = high, BOOT = high, USB_EN = low (on), VDD_EN = low (on), AUX_EN = low (on, if there is an AUX switch)
+   - inputs: AUX/VDD/USB OCP, on builds with overcurrent reporting
+4. It handles one connection at a time, forever.
+
+**Protocol.** Each connection carries one MessagePack-encoded (`rmp-serde`) request and gets one response back. Both fit in a 64-byte buffer. The client waits 300 ms after sending, then reads the reply.
+
+| Request | Action | Response |
+|---|---|---|
+| `Reset` | `reset_pico(false)` | `Done` |
+| `EnterBootloader` | `reset_pico(true)` | `Done` |
+| `PowerOn(line)` / `PowerOff(line)` | Drive the enable pin low / high | `Done` |
+| `PowerCycle(line)` | Off, wait 100 ms, on | `Done` |
+| `PowerStatus` | Read the enable and OCP pins | `PowerReport { aux, vdd, usb }`, each `{ on, ocp }` |
+| (GPIO failure) | — | `ServiceError` |
+
+`PowerLine` is one of `Aux`, `Vdd` or `Usb`.
+
+**GPIO backends** (`src/gpio.rs`), chosen at build time:
+
+| Backend | Builds | How it works |
+|---|---|---|
+| Character device (`cdev` feature) | `cm5`, `cm4-gpiod` | Uses the `gpiocdev` crate to find the gpiochip by label (`pinctrl-rp1` or `pinctrl-bcm2711`) and request all lines with consumer `upico`. The lines stay held while the service runs; `gpioinfo` shows them as `consumer="upico"`. No external tools are needed. |
+| WiringPi shell-out | `cm4`, `cm4-bookworm`, `r01`, `a06` | Runs `gpio mode <pin> out/in`, `gpio write <pin> 0/1` and `gpio read <pin>` for every operation. Needs a `gpio` utility on `PATH`. |
+
+---
+
+## GPIO extender firmware
+
+Source: `extender/` (Rust, RTIC 1, `rp2040-hal` 0.9). Target `thumbv6m-none-eabi`.
+
+**USB identity**
+
+| Field | Value |
+|---|---|
+| VID:PID | `1209:bc07` (pid.codes) |
+| Manufacturer / product | `vitaly.codes` / `uPico GPIO Extender` |
+| Interface | One vendor-specific interface (class `0xff`) with no endpoints. Everything goes over control transfers on endpoint 0. |
+
+**How the pins are driven.** GPIO0–15 are given to PIO0 state machine 0. That state machine runs a one-instruction loop, `out exec, 32`, which executes whatever instruction words the CPU pushes into its TX FIFO. To use the pins, the firmware pushes PIO instructions followed by their data:
+
+| Operation | Words pushed into the FIFO |
+|---|---|
+| Write levels | `0x6000` (`out pins, 32`), then the 32-bit level mask |
+| Write directions | `0x6080` (`out pindirs, 32`), then the 32-bit direction mask |
+| Read levels | `0x4000` (`in pins, 32`). The result comes back through the RX FIFO (autopush). |
+
+The firmware keeps the direction mask in RAM, so after a reset or power-up every pin starts as an input. The ADC reads GPIO26–29 (channels 0–3), and the LED is GPIO25.
+
+**Vendor control requests** (request type Vendor, recipient Device):
+
+| Direction | `bRequest` | `wValue` | Data | Meaning |
+|---|---|---|---|---|
+| OUT | `0x00` | 0 | 8 bytes: `levels: u32 LE`, `dirs: u32 LE` | Set levels, then directions (bit *n* = GPIO*n*; direction 1 = output) |
+| OUT | `0x01` | 0 or 1 | none | LED off / on |
+| IN | `0x00` | 0 | 8 bytes: `levels: u32 LE`, `dirs: u32 LE` | Read pin levels and the current direction mask |
+| IN | `0x01` | 0 | 8 bytes: 4 × `u16 LE` | Raw ADC readings for GPIO26, 27, 28, 29 |
+
+The host side of this protocol is in `src/extender.rs`, using `rusb` with a 100 ms timeout.
+
+**Building the firmware.** `extender/.cargo/config.toml` sets the target, the linker scripts and `probe-run --chip RP2040` as the runner. You can switch the runner to `elf2uf2-rs -d` to flash over USB instead. The prebuilt `src/resources/extender.uf2` is what gets embedded in `upico`, and CI doesn't rebuild it.
+
+---
+
+## Platform builds and control pins
+
+Each uConsole core module wires the uPico control lines to different host GPIOs. Choose the build with a Cargo feature, using `--no-default-features --features <core>`. The default is `cm4`. Pin numbers below are passed to the backend as-is: BCM offsets for the `cdev` backend, and whatever numbering that platform's `gpio` tool uses for the shell-out backend.
+
+| Build | Backend | AUX switch | OCP | RUN | BOOT | VDD_EN | USB_EN | AUX_EN | AUX_OCP | VDD_OCP | USB_OCP |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `cm5` | cdev, `pinctrl-rp1` | ✔ | ✔ | 6 | 27 | 26 | 21 | 16 | 7 | 25 | 20 |
+| `cm4-gpiod` | cdev, `pinctrl-bcm2711` | ✔ | ✔ | 6 | 27 | 26 | 21 | 16 | 7 | 25 | 20 |
+| `cm4` | `gpio` | ✔ | ✘ | 6 | 27 | 26 | 21 | 16 | 29* | 25 | 20 |
+| `cm4-bookworm` | `gpio` (WiringPi numbers) | ✔ | ✔ | 22 | 2 | 25 | 29 | 27 | 11 | 6 | 28 |
+| `r01` | `gpio` | ✔ | ✔ | 38 | 37 | 36 | 31 | 40 | 39 | 35 | 30 |
+| `a06` | `gpio` | ✘ | ✘ | 42* | 37 | 36 | 31 | 40 | 36 | 35 | 30 |
+| `a04` | — | | | | | | | | | | |
+
+\* marked `TODO: fix pcb routing` in `src/config.rs`.
+
+- `cm4-bookworm` uses WiringPi numbers for the same physical pins as `cm4`/`cm4-gpiod`. For example, WiringPi 22 is BCM 6.
+- `a04` is a placeholder full of `todo!()` and doesn't compile.
+- Per the readme's errata, overcurrent reporting isn't supported on a CM4 with uPico PCB rev 0x02.
+
+---
+
+## Expansion header pinout
+
+From `upico pinout -f`. Pins 1–2 are the 5 V AUX switch, `VDD` is the 3.3 V VDD switch, and `IOn` is RP2040 GPIO*n*.
+
+| Function | Pin | Pin | Function |
+|---|---|---|---|
+| AUX (5 V) | 1 | 2 | AUX (5 V) |
+| VDD (3.3 V) | 3 | 4 | VDD (3.3 V) |
+| GND | 5 | 6 | GND |
+| IO3: SPI0 TX, I2C1 SCL | 7 | 8 | IO7: SPI0 TX, I2C1 SCL |
+| IO2: SPI0 SCK, I2C1 SDA | 9 | 10 | IO6: SPI0 SCK, I2C1 SDA |
+| IO1: SPI0 CSn, I2C0 SCL, UART0 RX | 11 | 12 | IO5: SPI0 CSn, I2C0 SCL, UART1 RX |
+| IO0: SPI0 RX, I2C0 SDA, UART0 TX | 13 | 14 | IO4: SPI0 RX, I2C0 SDA, UART1 TX |
+| IO27: ADC1, I2C1 SCL | 15 | 16 | IO29: ADC3 / ADC_VREF |
+| IO26: ADC0, I2C1 SDA | 17 | 18 | IO28: ADC2 |
+| IO18: SPI0 SCK, I2C1 SDA | 19 | 20 | IO19: SPI0 TX, I2C1 SCL |
+| VDD (3.3 V) | 21 | 22 | VDD (3.3 V) |
+| GND | 23 | 24 | GND |
+| IO11: SPI1 TX, I2C1 SCL | 25 | 26 | IO15: SPI1 TX, I2C1 SCL |
+| IO10: SPI1 SCK, I2C1 SDA | 27 | 28 | IO14: SPI1 SCK, I2C1 SDA |
+| IO9: SPI1 CSn, I2C0 SCL, UART1 RX | 29 | 30 | IO13: SPI1 CSn, I2C0 SCL, UART0 RX |
+| IO8: SPI1 RX, I2C0 SDA, UART1 TX | 31 | 32 | IO12: SPI1 RX, I2C0 SDA, UART0 TX |
+
+With the extender firmware, IO0–IO15 are digital pins (`gpio get/set`) and IO26–IO29 are analog pins (`gpio get 26..29`). IO18 and IO19 aren't exposed by the extender firmware, but your own firmware can use them.
+
+---
+
+## Installation files
+
+| File | Purpose |
+|---|---|
+| `install.sh` | Copies `upico` to `/usr/local/bin` and `upico.service` to `/etc/systemd/system`, then runs `systemctl enable` and `systemctl start`. It also writes the udev rule and reloads udev. It doesn't restart an already-running service. |
+| `upico.service` | systemd unit: `Type=simple`, `ExecStart=/usr/local/bin/upico service` |
+| udev rule (`/etc/udev/rules.d/50-upico-permissions.rules`) | Makes the extender (`1209:bc07`) accessible to group `plugdev` (`MODE="0660"`), so `gpio` commands work without root |
+
+Runtime dependencies:
+- `udisksctl`, only for `-m`.
+- A `gpio` utility on `PATH`, only for the shell-out builds.
+- `cm5` and `cm4-gpiod` need nothing extra. Their release binaries are statically linked (musl).
+
+---
+
+## Building, CI and releases
+
+**Local build**
+
+```sh
+cargo build --release                                            # default: cm4
+cargo build --release --no-default-features --features cm5       # or cm4-gpiod, cm4-bookworm, r01, a06
+```
+
+The toolchain is `stable` (`rust-toolchain`). Release builds strip their symbols.
+
+**CI** (`.github/workflows/build.yml`) runs on every push and pull request:
+
+| Job | What it does |
+|---|---|
+| Lints | `cargo fmt --check`, plus `cargo clippy -D warnings` for the default, `cm5` and `cm4-gpiod` builds |
+| Build (matrix) | `cross build` for each core, then packages `upico_<ref>.<core>.tar.gz` (readme, licences, `install.sh`, `upico.service`, `upico`) and uploads it as an artifact for 7 days |
+| Release | Only for tag pushes: collects all the packages and attaches them to a GitHub Release |
+
+| Core | Target |
+|---|---|
+| `r01` | `riscv64gc-unknown-linux-gnu` |
+| `cm4`, `cm4-bookworm`, `a06` | `armv7-unknown-linux-musleabihf` |
+| `cm4-gpiod`, `cm5` | `aarch64-unknown-linux-musl` |
+
+The `cross` Docker images are pinned in `Cargo.toml` under `[package.metadata.cross.target.*]`.
+
+---
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `src/main.rs` | CLI definition (clap), command dispatch, mounting and UF2 copy |
+| `src/service.rs` | Background service, socket protocol, request and response types |
+| `src/gpio.rs` | Reset and power logic, plus the `cdev` and WiringPi GPIO backends |
+| `src/config.rs` | Per-platform pin tables |
+| `src/extender.rs` | USB client for the extender firmware |
+| `src/resources/` | `extender.uf2` and the `pinout.ansi` / `pinout_full.ansi` diagrams |
+| `extender/` | RP2040 GPIO extender firmware |
+| `dts/r-01/uc_board.dts` | Device tree for the R-01 (Allwinner D1) core, kept for reference |
+| `pcb/` | KiCad project, footprints and symbols (`jb-lib` is a git submodule) |
+| `docs/` | Schematic PDF, interactive BOM, photos, the `upico.d2` design diagram and the `cover.scad`/`cover.stl` 3D-printable cover |
+| `install.sh`, `upico.service` | Installation files |
+
+---
+
+## Behaviour notes and quirks
+
+These come from reading the code. They're worth knowing when you're debugging.
+
+- **Runtime errors exit with status 0.** `main` prints errors such as `Invalid LED mode`, `Service error: …` or `Pico extender not found` but still exits 0, so scripts can't rely on `$?` for them. Only usage errors caught by the argument parser exit non-zero (2), such as an unknown subcommand or `power on foo`.
+- **Service-side failures are silent.** If the service hits a GPIO error while handling `reset`, `boot` or `power on/off/cycle`, it replies `ServiceError`. The CLI ignores that reply and prints nothing.
+- **Reset power-cycles the 3.3 V header pins.** `reset`, `boot`, `install` and `gpio install` turn VDD off for 200 ms. Anything powered from the header's VDD pins resets too.
+- **The service turns everything on at start.** When `upico service` starts, it switches VDD, USB and AUX on, whatever state they were in before.
+- **`-m` fails when the drive is already auto-mounted.** `udisksctl mount` returns `AlreadyMounted`, which counts as a failure, so the command ends with `Failed to mount Pico drive`. Use `-m` only when auto-mount is off.
+- **Don't run `install` with `sudo`.** The default `-p` path is built from `$USER`, so under `sudo` it becomes `/media/root/RPI-RP2`. Run it as your normal user, which only needs socket access, or pass `-p` explicitly.
+- **A leftover socket blocks a manually started service.** If the systemd service (root) created `/tmp/upico.sock` and is then stopped, starting `upico service` as a normal user fails with `Service error: Permission denied`. Remove the socket with `sudo rm /tmp/upico.sock`.
+- **Any local user can control power.** The socket is mode `0766`.
+- **`gpio get` with a non-numeric `PIN` reads pin 0.** The argument parse falls back to 0.
+- **Extender pin directions reset on reboot.** The direction mask lives only in the firmware's RAM.
+- **`power status` shows `[OCP]` only on builds that read the flags.** On a CM4 with uPico PCB rev 0x02, overcurrent reporting isn't supported, so builds that read the flags there may show false `[OCP]` warnings.

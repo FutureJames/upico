@@ -6,6 +6,7 @@ This document covers everything in the repository: the hardware features, the `u
 - [Hardware features](#hardware-features)
 - [How the pieces fit together](#how-the-pieces-fit-together)
 - [Command reference](#command-reference)
+- [upico and picotool](#upico-and-picotool)
 - [The upico service](#the-upico-service)
 - [GPIO extender firmware](#gpio-extender-firmware)
 - [Platform builds and control pins](#platform-builds-and-control-pins)
@@ -363,6 +364,46 @@ For your user only, no sudo is needed: `upico generate bash > ~/.local/share/bas
 | `Pico extender not found…` | `gpio` command used without the extender firmware running |
 | `USB error: …` | Other USB failure talking to the extender, for example `Access denied` without the udev rule or `plugdev` membership |
 | `Protocol error: …` / `Decode error: …` | Bad reply from the service, or `udisksctl` output that isn't valid UTF-8 |
+
+---
+
+## upico and picotool
+
+[picotool](https://github.com/raspberrypi/picotool) is Raspberry Pi's command-line tool for RP2040 chips in bootloader mode. See the readme for installing it. Most of what `upico` does is control the **uPico board**, which picotool can't do. The two only overlap on flashing firmware.
+
+**Only `upico` can do these:**
+
+| Capability | Why picotool can't |
+|---|---|
+| **Power switching:** `power on/off/cycle` for VDD (Pico + 3.3 V header), USB-C port and AUX 5 V | These are switches on the uPico board, controlled by the uConsole's own GPIO pins. picotool only talks to the RP2040 over USB. |
+| **Overcurrent status:** `power status` | Read from the board's protection chips through the uConsole's GPIO pins |
+| **Hardware reset and bootloader entry:** `reset`, `boot` | `upico` drives the RUN and BOOT pins directly, so it works whatever the Pico is running, even crashed or non-USB firmware like blink. picotool's `reboot -f` only works if the running firmware includes Pico SDK USB stdio. |
+| **GPIO, ADC and LED from Linux:** `gpio get/set/led` (with the extender firmware) | picotool doesn't talk to running firmware. This lets the uConsole use the Pico as a GPIO expander. |
+| **Non-root access:** through the `upico` service | Normal users can control power and reset without sudo, using the service's socket |
+| **Pinout diagrams and shell completions:** `pinout`, `generate` | Board-specific conveniences |
+
+**Only picotool can do these:**
+
+- `info`: inspect the firmware on the Pico or in a file
+- `save`: back up the flash
+- `erase`: wipe all or part of the flash
+- `verify`: check the flash against a file
+- `load` of ELF/BIN files and specific address ranges
+- `uf2 convert`, `config`
+- the RP2350-only features (OTP, partitions, signing)
+
+picotool also flashes directly over USB without the `RPI-RP2` drive, which skips most of the roughly 3-second mount wait (see [`upico install`](#upico-install)).
+
+**Where they overlap, flashing:** `upico install` copies a UF2 to the bootloader drive, and `picotool load` writes it directly. Both show progress.
+
+**Using them together:** `upico` gets the Pico into bootloader mode reliably through the hardware pins, and picotool works on it from there:
+
+```sh
+upico boot
+picotool load -v -x firmware.uf2
+```
+
+That sequence works even when the Pico's current firmware has no USB connection. picotool can't reach the Pico in that state on its own.
 
 ---
 

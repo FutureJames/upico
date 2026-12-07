@@ -10,6 +10,7 @@ use std::*;
 
 mod config;
 mod extender;
+mod flash;
 mod gpio;
 mod service;
 
@@ -20,6 +21,9 @@ pub enum AppError {
     InvalidAdcChannel,
     InvalidLedMode,
     MountFailed,
+    DriveNotFound(String),
+    InvalidFirmware(String),
+    FlashTimeout,
     IoError(io::Error),
     ServiceError(io::Error),
     GpioError(io::Error),
@@ -33,12 +37,22 @@ pub type AppResult = Result<(), AppError>;
 
 fn main() {
     if let Err(err) = run() {
+        flash::clear_status();
         match err {
             AppError::InvalidLine => println!("Invalid power line name"),
             AppError::InvalidAdcChannel => println!("Invalid ADC channel"),
             AppError::InvalidLedMode => println!("Invalid LED mode"),
             AppError::InvalidGpioLine => println!("Invalid GPIO number"),
             AppError::MountFailed => println!("Failed to mount Pico drive"),
+            AppError::DriveNotFound(path) => println!(
+                "Pico bootloader drive not found at {path}.\nIf it isn't mounted automatically, use -m (and -d <PICO_DEV>) or -p <PICO_PATH>."
+            ),
+            AppError::InvalidFirmware(reason) => {
+                println!("Not a valid UF2 firmware file: {reason}")
+            }
+            AppError::FlashTimeout => println!(
+                "Firmware was copied, but the Pico did not restart.\nCheck that the UF2 file is built for the RP2040."
+            ),
             AppError::GpioError(err) => println!("GPIO error: {}", err),
             AppError::IoError(err) => println!("IO error: {}", err),
             AppError::ServiceError(err) => println!("Service error: {}", err),
@@ -213,6 +227,26 @@ fn mount_pico(disk: &str) -> Result<String, AppError> {
     Err(AppError::MountFailed)
 }
 
+/// Checks the UF2 image, resets the Pico into its bootloader, then copies
+/// the image to the bootloader drive with progress.
+fn install_firmware(args: &ArgMatches, firmware: &[u8]) -> AppResult {
+    let started = flash::Instant::now();
+    flash::check_uf2(firmware)?;
+    flash::status("Resetting the Pico into its bootloader...");
+    Service::send(Request::EnterBootloader)?;
+    let drive = if args.get_flag("mount") {
+        let disk = args.get_one::<String>("PICO_DEV").unwrap();
+        flash::status(&format!("Mounting {disk}..."));
+        mount_pico(disk)?
+    } else {
+        args.get_one::<String>("PICO_PATH").unwrap().to_string()
+    };
+    flash::status(&format!("Waiting for the RPI-RP2 drive at {drive}..."));
+    let drive = Path::new(&drive);
+    flash::wait_for_drive(drive)?;
+    flash::flash_uf2(drive, firmware, started)
+}
+
 fn run() -> AppResult {
     match cli().get_matches().subcommand() {
         Some(("service", _)) => Service::start()?,
@@ -239,18 +273,9 @@ fn run() -> AppResult {
             }
         }
         Some(("install", args)) => {
-            Service::send(Request::EnterBootloader)?;
-            let mut path = if args.get_flag("mount") {
-                let disk = args.get_one::<String>("PICO_DEV").unwrap();
-                mount_pico(disk)?
-            } else {
-                let path = args.get_one::<String>("PICO_PATH").unwrap().to_string();
-                wait_for_path(Path::new(&path));
-                path
-            };
-            path.push_str("/fw.uf2");
             let firmware = args.get_one::<String>("FIRMWARE").unwrap();
-            fs::copy(firmware, path).map_err(AppError::IoError)?;
+            let firmware = fs::read(firmware).map_err(AppError::IoError)?;
+            install_firmware(args, &firmware)?;
         }
         Some(("power", args)) => match args.subcommand() {
             Some(("on", args)) => {
@@ -348,18 +373,7 @@ fn run() -> AppResult {
             },
 
             Some(("install", args)) => {
-                Service::send(Request::EnterBootloader)?;
-                let mut path = if args.get_flag("mount") {
-                    let disk = args.get_one::<String>("PICO_DEV").unwrap();
-                    mount_pico(disk)?
-                } else {
-                    let path = args.get_one::<String>("PICO_PATH").unwrap().to_string();
-                    wait_for_path(Path::new(&path));
-                    path
-                };
-                path.push_str("/fw.uf2");
-                fs::write(path, include_bytes!("resources/extender.uf2"))
-                    .map_err(AppError::IoError)?;
+                install_firmware(args, include_bytes!("resources/extender.uf2"))?;
             }
             _ => {}
         },

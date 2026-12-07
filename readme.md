@@ -105,6 +105,56 @@ To use `upico gpio get/set/led`, flash the GPIO extender firmware with `upico gp
 
 See other examples: https://github.com/raspberrypi/pico-examples
 
+### Inspect or erase the Pico with picotool
+
+[picotool](https://github.com/raspberrypi/picotool) is Raspberry Pi's command-line tool for RP2040 chips in bootloader mode. Use it to see what's on the Pico, erase it, or flash it without mounting the drive. It isn't needed for normal uPico use.
+
+#### Install
+
+On Debian / Raspberry Pi OS (Trixie ships picotool 2.1.1):
+
+```sh
+sudo apt install picotool
+```
+
+The package installs a udev rule (`/usr/lib/udev/rules.d/99-picotool.rules`) for USB access. If a command reports that it can't access the device, run it with `sudo`.
+
+Other options:
+* **Prebuilt binaries:** the [pico-sdk-tools releases](https://github.com/raspberrypi/pico-sdk-tools/releases).
+* **Build from source:** the [picotool repo](https://github.com/raspberrypi/picotool). This needs CMake, the Pico SDK and `libusb-1.0-0-dev`.
+
+#### Basic commands
+
+picotool works on a Pico in bootloader mode, so run `upico boot` first. (`picotool reboot -f -u` can only force firmware that includes Pico SDK USB stdio into the bootloader. The GPIO extender firmware doesn't include it.)
+
+| Command | What it does |
+|---|---|
+| `picotool info -a` | Show everything about the Pico and the program in its flash (name, version, pins, flash size) |
+| `picotool erase` | Erase the entire flash. The Pico stays in bootloader mode afterwards. |
+| `picotool load firmware.uf2` | Write a UF2, ELF or BIN file to flash (add `-v` to verify) |
+| `picotool load -x firmware.uf2` | Write the file, then run it |
+| `picotool save firmware.uf2` | Back up the current program from flash to a file (`-a` saves the whole flash) |
+| `picotool verify firmware.uf2` | Check that flash matches a file |
+| `picotool reboot` | Leave bootloader mode and run the program in flash |
+| `picotool reboot -u` | Reboot into bootloader mode |
+| `picotool help <command>` | Show help for any command |
+
+Example: back up the current firmware, erase the flash, then restore the GPIO extender:
+
+```sh
+upico boot
+picotool save -a pico-backup.uf2
+picotool erase
+upico gpio install
+```
+
+Without picotool, you can erase the flash with Raspberry Pi's `flash_nuke.uf2`:
+
+```sh
+wget https://datasheets.raspberrypi.com/soft/flash_nuke.uf2
+upico install flash_nuke.uf2
+```
+
 ### High level design diagram
 
 <img width="500" src="docs/upico_hld.png" />

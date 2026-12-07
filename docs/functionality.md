@@ -288,13 +288,34 @@ upico pinout -f    # with physical pin numbers and alternate functions (UART/I2C
 
 ### `upico generate`
 
-Prints a shell completion script.
+Prints a shell completion script to standard output. It doesn't touch the hardware or the service. The script comes from the app's own command definitions (via `clap_complete`), so it always matches the build you run. For example, the `a06` build doesn't offer `aux`.
 
 ```
 upico generate <bash|elvish|fish|powershell|zsh>
 ```
 
-Example: `upico generate bash | sudo tee /etc/bash_completion.d/upico`
+**Install it as a file.** To install system-wide, `sudo tee` is needed, because a plain `>` redirect is opened by your unprivileged shell:
+
+```sh
+upico generate bash | sudo tee /usr/share/bash-completion/completions/upico > /dev/null
+```
+
+For your user only, no sudo is needed: `upico generate bash > ~/.local/share/bash-completion/completions/upico`.
+
+**Or generate it each time a shell starts.** This installs nothing and always matches the installed binary:
+
+| Shell | Add this line | To this file |
+|---|---|---|
+| bash | `source <(upico generate bash)` | `~/.bashrc` |
+| zsh | `source <(upico generate zsh)` | `~/.zshrc`, **after** `compinit` |
+| fish | `upico generate fish \| source` | `~/.config/fish/config.fish` |
+| elvish | `eval (upico generate elvish \| slurp)` | `~/.config/elvish/rc.elv` |
+| PowerShell | `upico generate powershell \| Out-String \| Invoke-Expression` | the file named by `$PROFILE` |
+
+- **zsh:** the generated script registers itself with `compdef`, which only exists once the completion system is loaded. So put the line after `autoload -Uz compinit && compinit`.
+- **bash:** `source <(…)` needs bash 4 or later.
+- **Shared shell config:** guard the line so machines without `upico` don't print an error. For bash/zsh, use `command -v upico >/dev/null && source <(upico generate bash)`. For fish, use `command -q upico; and upico generate fish | source`.
+- Each new shell runs `upico` once, which takes a few milliseconds. It doesn't contact the service, so it works even when the service isn't running.
 
 ### Error messages
 

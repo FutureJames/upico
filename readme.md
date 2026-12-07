@@ -155,6 +155,58 @@ wget https://datasheets.raspberrypi.com/soft/flash_nuke.uf2
 upico install flash_nuke.uf2
 ```
 
+### Build your own Pico firmware with the Pico SDK
+
+You can build firmware for the uPico's RP2040 on the uConsole itself with Raspberry Pi's [Pico SDK](https://github.com/raspberrypi/pico-sdk), then flash it with `upico install`. These steps were tested on a uConsole CM5 (Debian Trixie) with Pico SDK 2.3.1.
+
+#### Install the toolchain
+
+```sh
+sudo apt install git cmake ninja-build python3 build-essential \
+  gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+```
+
+#### Get the SDK and examples
+
+```sh
+mkdir -p ~/pico && cd ~/pico
+git clone https://github.com/raspberrypi/pico-sdk.git
+git -C pico-sdk submodule update --init
+git clone https://github.com/raspberrypi/pico-examples.git
+```
+
+Add these to `~/.bashrc`, then open a new shell (or `source ~/.bashrc`):
+
+```sh
+export PICO_SDK_PATH=$HOME/pico/pico-sdk
+export PICOTOOL_FETCH_FROM_GIT_PATH=$HOME/pico/picotool
+```
+
+#### Build an example
+
+The first time, pass `-DPICOTOOL_FORCE_FETCH_FROM_GIT=ON`:
+
+```sh
+cd ~/pico/pico-examples
+cmake -B build -G Ninja -DPICO_BOARD=pico -DPICOTOOL_FORCE_FETCH_FROM_GIT=ON
+ninja -C build blink
+```
+
+* **Why the extra flag:** the SDK post-processes every build with picotool and needs a matching version. SDK 2.3.x needs picotool 2.3.0 or later, but Debian Trixie's `picotool` package is 2.1.1. The flag makes the SDK download and build its own picotool into `~/pico/picotool`, which takes a few extra minutes once. Later projects find that copy through `PICOTOOL_FETCH_FROM_GIT_PATH`, so plain `cmake -B build -G Ninja -DPICO_BOARD=pico` is enough from then on. Your system `picotool` isn't changed.
+* **Use the flag, not an environment variable.** Setting `PICOTOOL_FORCE_FETCH_FROM_GIT` with `export` has no effect in SDK 2.3.1, because the SDK checks it as `ENV{…}` instead of `$ENV{…}`.
+* **If you see `Incompatible picotool installation found`,** delete the `build` folder and configure again with the flag. The failed attempt is cached in `build`.
+* **`-DPICO_BOARD=pico`** suits the uPico: like the standard Pico, its LED is on GPIO25.
+
+#### Flash it
+
+```sh
+upico install build/blink/blink.uf2
+```
+
+The uPico LED should start blinking. To go back to the GPIO extender, run `upico gpio install`.
+
+To start your own project, copy `pico-examples/blink` (or any example) as a template. Your `CMakeLists.txt` needs `include(pico_sdk_import.cmake)` and `pico_sdk_init()` before your targets, and `pico_add_extra_outputs(<target>)` to produce the `.uf2`. See [Getting started with Raspberry Pi Pico](https://rptl.io/pico-get-started) for details.
+
 ### High level design diagram
 
 <img width="500" src="docs/upico_hld.png" />

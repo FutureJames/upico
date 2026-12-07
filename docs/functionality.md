@@ -607,22 +607,22 @@ From `upico pinout -f`. Pins 1–2 are the 5 V AUX switch, `VDD` is the 3.3 V VD
 
 | Function | Pin | Pin | Function |
 |---|---|---|---|
-| AUX (5 V) | 1 | 2 | AUX (5 V) |
-| VDD (3.3 V) | 3 | 4 | VDD (3.3 V) |
-| GND | 5 | 6 | GND |
-| IO3: SPI0 TX, I2C1 SCL | 7 | 8 | IO7: SPI0 TX, I2C1 SCL |
-| IO2: SPI0 SCK, I2C1 SDA | 9 | 10 | IO6: SPI0 SCK, I2C1 SDA |
-| IO1: SPI0 CSn, I2C0 SCL, UART0 RX | 11 | 12 | IO5: SPI0 CSn, I2C0 SCL, UART1 RX |
-| IO0: SPI0 RX, I2C0 SDA, UART0 TX | 13 | 14 | IO4: SPI0 RX, I2C0 SDA, UART1 TX |
-| IO27: ADC1, I2C1 SCL | 15 | 16 | IO29: ADC3 / ADC_VREF |
-| IO26: ADC0, I2C1 SDA | 17 | 18 | IO28: ADC2 |
-| IO18: SPI0 SCK, I2C1 SDA | 19 | 20 | IO19: SPI0 TX, I2C1 SCL |
-| VDD (3.3 V) | 21 | 22 | VDD (3.3 V) |
-| GND | 23 | 24 | GND |
-| IO11: SPI1 TX, I2C1 SCL | 25 | 26 | IO15: SPI1 TX, I2C1 SCL |
-| IO10: SPI1 SCK, I2C1 SDA | 27 | 28 | IO14: SPI1 SCK, I2C1 SDA |
-| IO9: SPI1 CSn, I2C0 SCL, UART1 RX | 29 | 30 | IO13: SPI1 CSn, I2C0 SCL, UART0 RX |
-| IO8: SPI1 RX, I2C0 SDA, UART1 TX | 31 | 32 | IO12: SPI1 RX, I2C0 SDA, UART0 TX |
+| **AUX (5 V)** | 1 | 2 | **AUX (5 V)** |
+| **VDD (3.3 V)** | 3 | 4 | **VDD (3.3 V)** |
+| **GND** | 5 | 6 | **GND** |
+| **IO3**: SPI0 TX, I2C1 SCL | 7 | 8 | **IO7**: SPI0 TX, I2C1 SCL |
+| **IO2**: SPI0 SCK, I2C1 SDA | 9 | 10 | **IO6**: SPI0 SCK, I2C1 SDA |
+| **IO1**: SPI0 CSn, I2C0 SCL, UART0 RX | 11 | 12 | **IO5**: SPI0 CSn, I2C0 SCL, UART1 RX |
+| **IO0**: SPI0 RX, I2C0 SDA, UART0 TX | 13 | 14 | **IO4**: SPI0 RX, I2C0 SDA, UART1 TX |
+| **IO27**: ADC1, I2C1 SCL | 15 | 16 | **IO29**: ADC3 / ADC_VREF |
+| **IO26**: ADC0, I2C1 SDA | 17 | 18 | **IO28**: ADC2 |
+| **IO18**: SPI0 SCK, I2C1 SDA | 19 | 20 | **IO19**: SPI0 TX, I2C1 SCL |
+| **VDD (3.3 V)** | 21 | 22 | **VDD (3.3 V)** |
+| **GND** | 23 | 24 | **GND** |
+| **IO11**: SPI1 TX, I2C1 SCL | 25 | 26 | **IO15**: SPI1 TX, I2C1 SCL |
+| **IO10**: SPI1 SCK, I2C1 SDA | 27 | 28 | **IO14**: SPI1 SCK, I2C1 SDA |
+| **IO9**: SPI1 CSn, I2C0 SCL, UART1 RX | 29 | 30 | **IO13**: SPI1 CSn, I2C0 SCL, UART0 RX |
+| **IO8**: SPI1 RX, I2C0 SDA, UART1 TX | 31 | 32 | **IO12**: SPI1 RX, I2C0 SDA, UART0 TX |
 
 With the extender firmware, IO0–IO15 are digital pins (`gpio get/set`) and IO26–IO29 are analog pins (`gpio get 26..29`). IO18 and IO19 aren't exposed by the extender firmware, but your own firmware can use them.
 

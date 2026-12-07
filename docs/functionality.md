@@ -158,9 +158,39 @@ upico install [-p <PICO_PATH>] [-m] [-d <PICO_DEV>] <FIRMWARE>
 
 Steps:
 
-1. Asks the service to enter the bootloader, as `boot` does.
-2. Without `-m`, it waits up to about 10 s for `<PICO_PATH>` to appear, which relies on desktop auto-mount. With `-m`, it mounts `<PICO_DEV>` and uses the mount point that `udisksctl` reports.
-3. Copies the file to `<mount>/fw.uf2`. The RP2040 bootloader flashes it and reboots into the new firmware.
+1. Reads `<FIRMWARE>` and checks that it's a UF2 file: a whole number of 512-byte blocks, each with the UF2 magic numbers. A bad file is rejected here, before the Pico is reset.
+2. Asks the service to enter the bootloader, as `boot` does.
+3. Waits up to 10 s for the bootloader drive, which it identifies by its `INFO_UF2.TXT` file. Without `-m`, it looks at `<PICO_PATH>`, which relies on desktop auto-mount. With `-m`, it mounts `<PICO_DEV>` and uses the mount point that `udisksctl` reports.
+4. Writes the file to `<mount>/fw.uf2` in 4 KiB chunks, syncing each one to the drive, so the progress shown reflects data actually sent to the Pico. The RP2040 bootloader writes each block to flash as it arrives.
+5. Waits up to 10 s for the drive to disappear, which means the Pico has rebooted into the new firmware, then prints a summary.
+
+On a terminal, a status line on stderr shows each stage. Each message replaces the previous one:
+
+```
+Resetting the Pico into its bootloader...
+Waiting for the RPI-RP2 drive at /media/james/RPI-RP2...
+Flashing [################..............]  54%  12/22 KiB
+Waiting for the Pico to restart...
+```
+
+The progress bar stays on screen when it reaches 100%, and the result is printed under it:
+
+```
+Flashing [##############################] 100%  22/22 KiB
+Firmware installed: 22 KiB in 1.5s (4.7s including reset)
+```
+
+The first time is the copy and restart. The second covers the whole command. When the output isn't a terminal (scripts, logs), only the final line is printed.
+
+Most of the wait before the bar is the Pico appearing as a drive, not `upico` itself. These are typical timings on a uConsole CM5:
+
+| Stage | Time | Cause |
+|---|---|---|
+| Reset into bootloader | ~0.3 s | The service's reset sequence (VDD off 200 ms, BOOT held 100 ms) |
+| USB and disk appear | ~1.3 s | The bootloader enumerates in ~0.4 s, then the kernel's `usb-storage` driver waits `delay_use` (1 s by default) before scanning the disk |
+| Auto-mount | ~1.6 s | The desktop auto-mounter mounts `/dev/sda1` at `/media/$USER/RPI-RP2` |
+
+"Firmware installed" is printed when the bootloader drive disappears, which happens when the Pico restarts. Firmware with a USB interface, such as the GPIO extender, reappears on USB about 0.4 s later.
 
 Example:
 
@@ -268,7 +298,7 @@ Flashes the GPIO extender firmware that is embedded in the `upico` binary (`src/
 upico gpio install [-p <PICO_PATH>] [-m] [-d <PICO_DEV>]
 ```
 
-This replaces whatever firmware is on the Pico. After it reboots, the Pico appears on USB as `1209:bc07 uPico GPIO Extender`.
+It uses the same checks, progress display and reboot confirmation as `install`. This replaces whatever firmware is on the Pico. After it reboots, the Pico appears on USB as `1209:bc07 uPico GPIO Extender`.
 
 If you run a `gpio get/set/led` command and the extender isn't found, the CLI prints:
 
@@ -325,6 +355,9 @@ For your user only, no sudo is needed: `upico generate bash > ~/.local/share/bas
 | `GPIO error: …` | The service couldn't open its host GPIO lines at startup |
 | `IO error: …` | File copy or socket write failed, for example writing `fw.uf2` |
 | `Failed to mount Pico drive` | `-m` given and `udisksctl mount` never succeeded |
+| `Not a valid UF2 firmware file: …` | `install` was given a file that isn't UF2, for example an ELF or BIN. Convert it with `picotool uf2 convert`. |
+| `Pico bootloader drive not found at …` | The `RPI-RP2` drive didn't appear at `<PICO_PATH>` within 10 s. Use `-m`, or `-p` with the right mount point. |
+| `Firmware was copied, but the Pico did not restart.` | The bootloader didn't reboot within 10 s of the copy, usually because the UF2 is for another chip (for example RP2350). The Pico stays in bootloader mode; run `upico reset` to return to the previous firmware. |
 | `Invalid power line name` / `Invalid GPIO number` / `Invalid LED mode` | Bad argument. (`Invalid ADC channel` is defined in the code but never used.) |
 | `Parse error: …` | A pin number in `gpio set` isn't a number |
 | `Pico extender not found…` | `gpio` command used without the extender firmware running |
@@ -502,7 +535,8 @@ The `cross` Docker images are pinned in `Cargo.toml` under `[package.metadata.cr
 
 | Path | Contents |
 |---|---|
-| `src/main.rs` | CLI definition (clap), command dispatch, mounting and UF2 copy |
+| `src/main.rs` | CLI definition (clap), command dispatch and mounting |
+| `src/flash.rs` | UF2 validation, chunked copy with progress, and reboot confirmation for `install` and `gpio install` |
 | `src/service.rs` | Background service, socket protocol, request and response types |
 | `src/gpio.rs` | Reset and power logic, plus the `cdev` and WiringPi GPIO backends |
 | `src/config.rs` | Per-platform pin tables |

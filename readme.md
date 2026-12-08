@@ -101,7 +101,7 @@ To use `upico gpio get/set/led`, flash the GPIO extender firmware with `upico gp
 ### Flash firmware
 
 1. `wget https://rptl.io/pico-blink`
-2. `upico install pico-blink` or `upico install -m pico-blink` if automount is disabled for hot-plug devices.
+2. `upico install pico-blink` or `upico install -m pico-blink` if automount is disabled for hot-plug devices. Over SSH, `-m` needs a polkit rule; see [mounting over SSH](docs/functionality.md#mounting-over-ssh).
 
 See other examples: https://github.com/raspberrypi/pico-examples
 

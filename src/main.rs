@@ -20,7 +20,8 @@ pub enum AppError {
     InvalidGpioLine,
     InvalidAdcChannel,
     InvalidLedMode,
-    MountFailed,
+    MountFailed(String),
+    MountNotAuthorized(String),
     DriveNotFound(String),
     InvalidFirmware(String),
     FlashTimeout,
@@ -39,29 +40,36 @@ fn main() {
     if let Err(err) = run() {
         flash::clear_status();
         match err {
-            AppError::InvalidLine => println!("Invalid power line name"),
-            AppError::InvalidAdcChannel => println!("Invalid ADC channel"),
-            AppError::InvalidLedMode => println!("Invalid LED mode"),
-            AppError::InvalidGpioLine => println!("Invalid GPIO number"),
-            AppError::MountFailed => println!("Failed to mount Pico drive"),
-            AppError::DriveNotFound(path) => println!(
+            AppError::InvalidLine => eprintln!("Invalid power line name"),
+            AppError::InvalidAdcChannel => eprintln!("Invalid ADC channel"),
+            AppError::InvalidLedMode => eprintln!("Invalid LED mode"),
+            AppError::InvalidGpioLine => eprintln!("Invalid GPIO number"),
+            AppError::MountFailed(reason) => eprintln!("Failed to mount Pico drive: {reason}"),
+            AppError::MountNotAuthorized(disk) => eprintln!(
+                "Not allowed to mount {disk}.\n\
+                 udisksctl only mounts without a password for the user at the uConsole's own screen, not over SSH.\n\
+                 Run the command on the uConsole itself, allow mounting from SSH (see the upico docs),\n\
+                 or mount the drive yourself and pass its mount point with -p <PICO_PATH>."
+            ),
+            AppError::DriveNotFound(path) => eprintln!(
                 "Pico bootloader drive not found at {path}.\nIf it isn't mounted automatically, use -m (and -d <PICO_DEV>) or -p <PICO_PATH>."
             ),
             AppError::InvalidFirmware(reason) => {
-                println!("Not a valid UF2 firmware file: {reason}")
+                eprintln!("Not a valid UF2 firmware file: {reason}")
             }
-            AppError::FlashTimeout => println!(
+            AppError::FlashTimeout => eprintln!(
                 "Firmware was copied, but the Pico did not restart.\nCheck that the UF2 file is built for the RP2040."
             ),
-            AppError::GpioError(err) => println!("GPIO error: {}", err),
-            AppError::IoError(err) => println!("IO error: {}", err),
-            AppError::ServiceError(err) => println!("Service error: {}", err),
-            AppError::DecodeError(err) => println!("Decode error: {}", err),
-            AppError::ProtocolError(err) => println!("Protocol error: {}", err),
-            AppError::UsbError(rusb::Error::NoDevice) => println!("Pico extender not found.\nCommand for flashing extender firmware: \"upico gpio install\"."),
-            AppError::UsbError(err) => println!("USB error: {}", err),
-            AppError::ParseIntError(err) => println!("Parse error: {}", err),
+            AppError::GpioError(err) => eprintln!("GPIO error: {}", err),
+            AppError::IoError(err) => eprintln!("IO error: {}", err),
+            AppError::ServiceError(err) => eprintln!("Service error: {}", err),
+            AppError::DecodeError(err) => eprintln!("Decode error: {}", err),
+            AppError::ProtocolError(err) => eprintln!("Protocol error: {}", err),
+            AppError::UsbError(rusb::Error::NoDevice) => eprintln!("Pico extender not found.\nCommand for flashing extender firmware: \"upico gpio install\"."),
+            AppError::UsbError(err) => eprintln!("USB error: {}", err),
+            AppError::ParseIntError(err) => eprintln!("Parse error: {}", err),
         };
+        process::exit(1);
     }
 }
 
@@ -207,24 +215,42 @@ fn wait_for_path(path: &Path) {
 
 fn mount_pico(disk: &str) -> Result<String, AppError> {
     wait_for_path(Path::new(disk));
+    let mut last_error = String::from("udisksctl gave no reason");
     for _ in 0..50 {
-        if let Ok(output) = process::Command::new("udisksctl")
+        let output = process::Command::new("udisksctl")
             .args(["mount", "-b", disk])
-            .stdout(process::Stdio::piped())
             .output()
-        {
-            if output.status.success() {
-                let res = String::from_utf8(output.stdout).map_err(AppError::DecodeError)?;
-                return res
-                    .split(" at ")
-                    .last()
-                    .map(|s| s.trim().to_owned())
-                    .ok_or(AppError::MountFailed);
-            }
-            sleep(100);
+            .map_err(|err| match err.kind() {
+                io::ErrorKind::NotFound => {
+                    AppError::MountFailed("udisksctl not found (install udisks2)".into())
+                }
+                _ => AppError::IoError(err),
+            })?;
+        if output.status.success() {
+            // "Mounted /dev/sda1 at /media/user/RPI-RP2"
+            let res = String::from_utf8(output.stdout).map_err(AppError::DecodeError)?;
+            return res
+                .split(" at ")
+                .last()
+                .map(|s| s.trim().trim_end_matches('.').to_owned())
+                .ok_or_else(|| AppError::MountFailed(res.trim().to_owned()));
         }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("NotAuthorized") {
+            return Err(AppError::MountNotAuthorized(disk.to_owned()));
+        }
+        // "... AlreadyMounted: Device /dev/sda1 is already mounted at `/media/user/RPI-RP2'."
+        if stderr.contains("AlreadyMounted") {
+            if let Some(path) = stderr.split('`').nth(1).and_then(|s| s.split('\'').next()) {
+                return Ok(path.to_owned());
+            }
+        }
+        if let Some(line) = stderr.lines().rev().find(|l| !l.trim().is_empty()) {
+            last_error = line.trim().to_owned();
+        }
+        sleep(100);
     }
-    Err(AppError::MountFailed)
+    Err(AppError::MountFailed(last_error))
 }
 
 /// Checks the UF2 image, resets the Pico into its bootloader, then copies

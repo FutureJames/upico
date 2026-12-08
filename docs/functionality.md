@@ -160,7 +160,7 @@ upico boot [-m] [-d <PICO_DEV>]
 
 This runs the same sequence as `reset`, except BOOT is held low during the reset and released 100 ms after RUN goes high (`Gpio::reset_pico(true)`).
 
-With `-m`, the CLI waits up to about 10 s for `<PICO_DEV>` to appear, then tries `udisksctl mount` up to 50 times. If none of them succeed, it prints `Failed to mount Pico drive`.
+With `-m`, the CLI waits up to about 10 s for `<PICO_DEV>` to appear, then tries `udisksctl mount` up to 50 times, 100 ms apart. If the drive is already mounted, it uses that mount point. If polkit refuses the mount, it stops at once; see [mounting over SSH](#mounting-over-ssh). Otherwise, if no attempt succeeds, it prints `Failed to mount Pico drive:` with `udisksctl`'s last error.
 
 ### `upico install`
 
@@ -220,6 +220,36 @@ wget https://rptl.io/pico-blink
 upico install pico-blink          # with auto-mount
 upico install -m pico-blink       # if auto-mount is disabled
 ```
+
+#### Mounting over SSH
+
+The default `-p` path needs the desktop to mount the drive, and it doesn't do that for an SSH login. KDE Plasma also doesn't auto-mount by default. `-m` mounts with `udisksctl`, but polkit only lets the user at the uConsole's own screen do that without a password. Over SSH, `-m` fails with `Not allowed to mount /dev/sda1`.
+
+Fix it in one of three ways:
+
+- **Run the command on the uConsole itself**, in a terminal on its screen, with `-m`.
+- **Let `plugdev` mount from any session.** Add this polkit rule once; `-m` then works over SSH:
+
+  ```sh
+  sudo tee /etc/polkit-1/rules.d/50-plugdev-mount.rules >/dev/null <<'RULE'
+  polkit.addRule(function(action, subject) {
+      if ((action.id == "org.freedesktop.udisks2.filesystem-mount" ||
+           action.id == "org.freedesktop.udisks2.filesystem-mount-other-seat") &&
+          subject.isInGroup("plugdev")) {
+          return polkit.Result.YES;
+      }
+  });
+  RULE
+  ```
+
+- **Mount it by hand** and pass the mount point:
+
+  ```sh
+  upico boot
+  sudo mkdir -p /mnt/pico
+  sudo mount -o uid=$(id -u),gid=$(id -g) /dev/sda1 /mnt/pico
+  upico install -p /mnt/pico pico-blink
+  ```
 
 ### `upico power`
 
@@ -370,12 +400,15 @@ For your user only, no sudo is needed: `upico generate bash > ~/.local/share/bas
 
 ### Error messages
 
+Errors are printed to stderr, and the command exits with status 1.
+
 | Message | Cause |
 |---|---|
 | `Service error: …` | Couldn't reach or start the service, for example `Connection refused` or `No such file or directory` when it isn't running |
 | `GPIO error: …` | The service couldn't open its host GPIO lines at startup |
 | `IO error: …` | File copy or socket write failed, for example writing `fw.uf2` |
-| `Failed to mount Pico drive` | `-m` given and `udisksctl mount` never succeeded |
+| `Failed to mount Pico drive: …` | `-m` given and `udisksctl mount` never succeeded. The reason is `udisksctl`'s last error, or `udisksctl not found` when udisks2 isn't installed. |
+| `Not allowed to mount …` | `-m` given, but polkit refused the mount, usually because the command ran over SSH. See [mounting over SSH](#mounting-over-ssh). |
 | `Not a valid UF2 firmware file: …` | `install` was given a file that isn't UF2, for example an ELF or BIN. Convert it with `picotool uf2 convert`. |
 | `Pico bootloader drive not found at …` | The `RPI-RP2` drive didn't appear at `<PICO_PATH>` within 10 s. Use `-m`, or `-p` with the right mount point. |
 | `Firmware was copied, but the Pico did not restart.` | The bootloader didn't reboot within 10 s of the copy, usually because the UF2 is for another chip (for example RP2350). The Pico stays in bootloader mode; run `upico reset` to return to the previous firmware. |
@@ -859,11 +892,10 @@ The `cross` Docker images are pinned in `Cargo.toml` under `[package.metadata.cr
 
 These come from reading the code. They're worth knowing when you're debugging.
 
-- **Runtime errors exit with status 0.** `main` prints errors such as `Invalid LED mode`, `Service error: …` or `Pico extender not found` but still exits 0, so scripts can't rely on `$?` for them. Only usage errors caught by the argument parser exit non-zero (2), such as an unknown subcommand or `power on foo`.
+- **Exit status.** Errors go to stderr. Runtime errors such as `Invalid LED mode` or `Pico extender not found` exit with status 1. Usage errors caught by the argument parser, such as an unknown subcommand or `power on foo`, exit with 2.
 - **Service-side failures are silent.** If the service hits a GPIO error while handling `reset`, `boot` or `power on/off/cycle`, it replies `ServiceError`. The CLI ignores that reply and prints nothing.
 - **Reset power-cycles the 3.3 V header pins.** `reset`, `boot`, `install` and `gpio install` turn VDD off for 200 ms. Anything powered from the header's VDD pins resets too.
 - **The service turns everything on at start.** When `upico service` starts, it switches VDD, USB and AUX on, whatever state they were in before.
-- **`-m` fails when the drive is already auto-mounted.** `udisksctl mount` returns `AlreadyMounted`, which counts as a failure, so the command ends with `Failed to mount Pico drive`. Use `-m` only when auto-mount is off.
 - **Don't run `install` with `sudo`.** The default `-p` path is built from `$USER`, so under `sudo` it becomes `/media/root/RPI-RP2`. Run it as your normal user, which only needs socket access, or pass `-p` explicitly.
 - **A leftover socket blocks a manually started service.** If the systemd service (root) created `/tmp/upico.sock` and is then stopped, starting `upico service` as a normal user fails with `Service error: Permission denied`. Remove the socket with `sudo rm /tmp/upico.sock`.
 - **Any local user can control power.** The socket is mode `0766`.

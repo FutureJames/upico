@@ -713,6 +713,42 @@ The CM4 adapter ("RPI CM4 to CPI v3.14 Adapter", which also holds the CM5) has s
 - **SW1's `nRPIBOOT` pad is the only useful one.** Grounding it at power-on starts the CM in USB boot mode, for flashing the eMMC with `rpiboot`. Whether the CM's USB boot port is reachable inside the uConsole hasn't been checked.
 - **R1 is empty,** so the mainboard's `RUN` line (driven by the AXP228's `PWROK`) doesn't reach the module. The mainboard can't reset or hold the CM through it; the CM starts when its +5 V input comes up.
 
+### The power path
+
+All of the uConsole's power goes through the AXP228 power chip (U101) on the mainboard. The uPico's `+5V` is the end of this chain:
+
+```
+USB-C socket (J501) ── USBVBUS ──► AXP228 ACIN/VBUS
+                                       │
+battery board ◄─ VBAT (J101/J102) ─► Q101 battery switch + AXP228 charger
+                                       │
+                                  IPS (system rail)
+                                       ├─► AXP228 DCDC1 ── SYS_3V3 ── CM 3.3 V, SD card
+                                       ├─► AXP228 DCDC3 ── SYS_1V8 ── CM 1.8 V, display 1.8 V
+                                       ├─► AXP228 LDOs ─── audio, display 3.3 V, WiFi module, 3V3
+                                       └─► U102 (SY7215) boost ── SYS_5V ─┬─ CM +5 V input (CM_VBAT)
+                                                                          └─ expansion slot 5 V
+                                                                             (uPico +5V: USB and AUX switches)
+```
+
+**The battery board link is just two wires.** J101 and J102 are identical 4-pin connectors wired in parallel:
+- **Pins 1–2:** `VBAT`
+- **Pins 3–4:** ground
+
+There's no data line, enable or thermistor. The AXP228's battery temperature input (`TS`) is tied to a fixed 10 kΩ resistor (R103) on the mainboard. Current flows both ways on `VBAT`:
+- The AXP228 charges the cells from USB-C.
+- The cells feed the system when there's no USB power, or when the load is more than USB can supply.
+
+The charger, charge LED (D101) and battery switch are on the mainboard. The battery board appears to hold only the cells, but ClockworkPi doesn't publish its schematic.
+
+**Running without the battery board** is possible in principle, but it's untested. The AXP228 can run the system rail (`IPS`) straight from USB-C with no battery. Two things could still stop it working well:
+- **Load peaks.** The CM5, display, WiFi and anything on the uPico's 5 V all draw through the AXP228's USB input limit, then the boost converter. A battery normally covers peaks above that limit. Without one, `SYS_5V` can sag and the CM5 can brown out. The input limit is a register setting, not shown in the schematic.
+- **Power-up.** The AXP228's configuration decides whether it starts and stays on with no battery, and that's not in the schematic either.
+
+Use a good USB-C supply, check `vcgencmd get_throttled` for undervoltage, and expect resets under heavy load.
+
+**Expansion slot power budget.** The slot's 5 V pins and the CM5 share `SYS_5V`, which comes from the boost converter. On battery, a high load on the uPico's AUX or USB outputs adds to the CM5's own draw through that one converter.
+
 ### Sources and how far this is confirmed
 
 - **uPico side:** `pcb/upico.kicad_pcb` and `pcb/upico.kicad_sch` in this repository.
@@ -725,6 +761,7 @@ The CM4 adapter ("RPI CM4 to CPI v3.14 Adapter", which also holds the CM5) has s
   - ClockworkPi publishes no separate CM5 adapter schematic. The CM5 keeps the CM4's GPIO pins in the same places, and the CM5 tests above match the CM4 adapter's routing.
   - Raspberry Pi changed some camera and display pins on the CM5. Whether the CAM1 lanes reach a working CM5 camera port hasn't been checked.
   - Whether Linux on the CM5 has claimed GPIO3–5 or 22 (`pinctrl get 0-27`), and the voltage on the AXP228 I2C bus.
+  - The power path is from the mainboard schematic only. Running without the battery board hasn't been tried, and the battery board has no published schematic.
 
 ---
 

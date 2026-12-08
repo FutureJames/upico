@@ -43,10 +43,10 @@ The CM5 build controls the uPico through the Linux GPIO character device on the 
 #### Install from a release
 
 ```sh
-wget https://github.com/FutureJames/upico/releases/download/v0.3.1/upico_v0.3.1.cm5.tar.gz
-mkdir dist && tar -xzf upico_v0.3.1.cm5.tar.gz -C dist
+wget https://github.com/FutureJames/upico/releases/download/v0.3.2/upico_v0.3.2.cm5.tar.gz
+mkdir dist && tar -xzf upico_v0.3.2.cm5.tar.gz -C dist
 cd dist && sudo ./install.sh && sudo systemctl restart upico
-cd .. && rm -rf dist upico_v0.3.1.cm5.tar.gz
+cd .. && rm -rf dist upico_v0.3.2.cm5.tar.gz
 ```
 
 `install.sh` installs `upico` to `/usr/local/bin`, enables the `upico` systemd service and adds the udev rule for the extender. When upgrading, the `systemctl restart` makes the running service load the new binary.

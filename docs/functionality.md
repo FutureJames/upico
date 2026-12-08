@@ -1,6 +1,6 @@
 # μPico: features and commands
 
-This document covers everything in the repository: the hardware features, the `upico` control app and each of its commands, the background service, the GPIO extender firmware, the platform builds, and the build/release pipeline. It is based on the source code at v0.3.1.
+This document covers everything in the repository: the hardware features, the `upico` control app and each of its commands, the background service, the GPIO extender firmware, the platform builds, and the build/release pipeline. It is based on the source code at v0.3.2.
 
 - [Overview](#overview)
 - [Hardware features](#hardware-features)
